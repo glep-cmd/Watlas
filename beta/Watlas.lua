@@ -5601,7 +5601,7 @@ do
 			end
 
 			if n.Size.X < 10 and cfg.autofarm.farmshowers then
-				tracked.showers[n] = os.time()
+				tracked.showers[n] = os.clock()
 			elseif n.Size.X > 38 then
 				tracked.crabcoconuts[n] = os.time()
 
@@ -41576,7 +41576,7 @@ do
 							tracked.bubbles[effectData.ID] = nil
 						elseif effectName ~= "FallingCoconut" or effectData.Target ~= localPlayer and not effectData.Combo then
 							if (effectName == "FallingStar" or effectName == "BeesmasLightsFallingStar") and effectData.Target == localPlayer then
-								local showerEntry = { Name = true, Position = effectData.Pos, Start = os.time() }
+								local showerEntry = { Name = true, Position = effectData.Pos, Start = os.clock() }
 								threadCount += 1
 								tracked.showers[showerEntry] = true
 
@@ -45145,7 +45145,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		function PM.compact(opts)
 			local farm = cfg.autofarm
 			return currentField and position and PM.active(opts) and not (farm.farmposenabled or farm.farmmarks
-				or opts.ignorefield or opts.skipoverlap or opts.range or opts.origin or opts.petals)
+				or opts.ignorefield or opts.skipoverlap or ((opts.range or opts.origin) and not opts.pmBloom) or opts.petals)
 		end
 
 		function PM.anchor(opts)
@@ -45187,14 +45187,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local ranks,rows=PM.ranks(farm.prioritymanager)
 			local center=PM.anchor(opts)
 			local localOnly=PM.compact(opts) and not farm.farmballoons2
-			-- After a Link or a Bloom, allow nearby pickups even if the group is far away.
-			if localOnly and center and distanceTo(center,true)>24 then center=nil end
+			local reserve
 			local old=moving and PM.key(moving,rows)
 			local from=rows[old]
 			if from and from.rule=="never" then return end
 			local best
 			local function consider(token)
 				if token==moving or (retryAfter[token] or 0)>os.clock() then return end
+				if token.Name~=true and (not token.Parent or token.Transparency>=0.8) then return end
 				local key,id=PM.key(token,rows)
 				if linkOnly and key~="Token Link" then return end
 				local rank=ranks[key]
@@ -45203,7 +45203,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if best and best.rank<rank then return end
 				local pos=token.Position
 				if opts.checkheight and math.abs(pos.Y-getRootPart().Position.Y)>=6 then return end
-				if opts.range and opts.origin and not (key=="Token Link" and opts.pmBloom) and (opts.origin-pos).Magnitude>=opts.range then return end
+				if opts.range and opts.origin and not (opts.pmBloom and (key=="Token Link" or localOnly)) and (opts.origin-pos).Magnitude>=opts.range then return end
 				local field=getFieldAt(pos)
 				if (opts.ignorefield and field) or (not opts.ignorefield and field~=currentField) then return end
 				if opts.avoid and isPathClear(pos,opts.avoid) then return end
@@ -45213,8 +45213,17 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local bypassBalloon=urgent and farm.farmballoons2 and questTasks.itemtype~="marks"
 				if not opts.skipoverlap and not bypassBalloon and (farm.farmmarks or farm.farmballoons2) and not questTasks:check(pos) then return end
 				local d=distanceTo(pos,true)
-				if not urgent and (not PM.near(center,pos) or (localOnly and d>24)) then return end
-				if not best or rank<best.rank or d<best.d then best={v=token,d=d,rank=rank,key=key} end
+				if not urgent and localOnly and d>24 then
+					-- Expand only when no nearby pickup exists. Never interrupt a walk for this.
+					if not visited and d<=38 and (not reserve or d<reserve.d) then
+						reserve={v=token,d=d,rank=rank,key=key}
+					end
+					return
+				end
+				if not urgent and not localOnly and not PM.near(center,pos) then return end
+				local cost=d
+				if localOnly and not urgent and not PM.near(center,pos) then cost+=4 end
+				if not best or rank<best.rank or cost<best.cost then best={v=token,d=d,rank=rank,key=key,cost=cost} end
 			end
 			for token in pairs(tracked.tokenlink) do
 				if not fadingLink(token) then consider(token) end
@@ -45234,6 +45243,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if best and old then visited[old]=true end
 				return best and best.v
 			end
+			if not best and reserve then return nil,reserve end
 			if best and (best.key=="Other Tokens" and best.rank==#farm.prioritymanager.rows or best.rank>#farm.prioritymanager.rows) then
 				return nil,best
 			end
@@ -45349,6 +45359,29 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 			visit(root.X,root.Z,0,1,nil,0)
 			return best.part
+		end
+
+		function PM.shower(opts)
+			if opts.nowait or not cfg.autofarm.farmshowers or not next(tracked.showers) then return end
+			local now, speed = os.clock(), math.max(1,getHumanoid().WalkSpeed)
+			local best, deadline, nearest
+			for star, born in pairs(tracked.showers) do
+				local pos = star.Position
+				local expires = (star.Name == true and star.Start or born) + 1.9
+				local distance = distanceTo(pos,true)
+				if now + math.max(0,distance-4)/speed >= expires then continue end
+				local field = getFieldAt(pos)
+				if (opts.ignorefield and field) or (not opts.ignorefield and field~=currentField) then continue end
+				if opts.avoid and isPathClear(pos,opts.avoid) then continue end
+				if not best or expires < deadline-0.1 or (math.abs(expires-deadline)<=0.1 and distance<nearest) then
+					best,deadline,nearest = star,expires,distance
+				end
+			end
+			return best
+		end
+
+		function PM.yieldToShower(opts)
+			return opts and PM.compact(opts) and cfg.autofarm.farmshowers and next(tracked.showers) and PM.shower(opts)
 		end
 
 		pickTarget = function(opts)
@@ -46420,7 +46453,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local bestPrecise = nil
 			local scorchingStarAura = autofarm.autoscorchingstar and buffs["Scorching Star Aura"]
 			local standInPrecise = cfg.convert.standInPrecise and localPlayer.CoreStats.Pollen.Value / localPlayer.CoreStats.Capacity.Value * 100 >= cfg.convert.standInPreciseAt
-			local precision, preciseMarkActive, preciseMarkCount, name, isPurpleMark, preciseKind, preciseDistance, precise2Kind, ownGroup, otherMark, sameGroupMark, precise2Distance, showerWalkTime, start, showerArrival, showerScore, start2, target3, now, start3, target2, now2, start4, target, now3, start5, duped, match, icon2, dupedDistance, coconutWalkTime, start6, coconutArrival, coconutScore, start7, bestBloom, Stem, bloomDistance
+			local precision, preciseMarkActive, preciseMarkCount, name, isPurpleMark, preciseKind, preciseDistance, precise2Kind, ownGroup, otherMark, sameGroupMark, precise2Distance, start2, target3, now, start3, target2, now2, start4, target, now3, start5, duped, match, icon2, dupedDistance, coconutWalkTime, start6, coconutArrival, coconutScore, start7, bestBloom, Stem, bloomDistance
 
 			if not autofarm.farmcombococonuts then
 				if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
@@ -46521,26 +46554,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 
-				if not opts.nowait and autofarm.farmshowers then
-					do
-						for k, shower in pairs(tracked.showers) do
-							showerWalkTime = distanceTo(k.Position, true) / getHumanoid().WalkSpeed
-							start = k.Name == true and k.Start or shower
-							showerArrival = os.time() + showerWalkTime
-
-							if showerArrival < start + 1.9 then
-								showerScore = start + showerWalkTime + (start + 1.9 - showerArrival)
-
-								if (not bestTarget or showerScore < bestTarget.score) and not ((not opts.ignorefield or getFieldAt(k.Position)) and not (not opts.ignorefield and getFieldAt(k.Position) == currentField) or not (not opts.avoid or not isPathClear(k.Position, opts.avoid))) then
-									bestTarget = { v = k, score = showerScore }
-								end
-							end
-						end
-					end
-
-					if bestTarget then
-						return "Shower", bestTarget.v
-					end
+				do
+					local star = PM.shower(opts)
+					if star then return "Shower", star end
 				end
 
 				if not (not bestPrecise or not (bestPrecise.name == "Precise" or not not (preciseCount > 2))) then
@@ -47749,26 +47765,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						end
 
-						if not opts.nowait and autofarm.farmshowers then
-							do
-								for k, shower in pairs(tracked.showers) do
-									showerWalkTime = distanceTo(k.Position, true) / getHumanoid().WalkSpeed
-									start = k.Name == true and k.Start or shower
-									showerArrival = os.time() + showerWalkTime
-
-									if showerArrival < start + 1.9 then
-										showerScore = start + showerWalkTime + (start + 1.9 - showerArrival)
-
-										if (not bestTarget or showerScore < bestTarget.score) and not ((not opts.ignorefield or getFieldAt(k.Position)) and not (not opts.ignorefield and getFieldAt(k.Position) == currentField) or not (not opts.avoid or not isPathClear(k.Position, opts.avoid))) then
-											bestTarget = { v = k, score = showerScore }
-										end
-									end
-								end
-							end
-
-							if bestTarget then
-								return "Shower", bestTarget.v
-							end
+						do
+							local star = PM.shower(opts)
+							if star then return "Shower", star end
 						end
 
 						if not (not bestPrecise or not (bestPrecise.name == "Precise" or not not (preciseCount > 2))) then
@@ -48994,26 +48993,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end
 
-			if not opts.nowait and autofarm.farmshowers then
-				do
-					for k, shower in pairs(tracked.showers) do
-						showerWalkTime = distanceTo(k.Position, true) / getHumanoid().WalkSpeed
-						start = k.Name == true and k.Start or shower
-						showerArrival = os.time() + showerWalkTime
-
-						if showerArrival < start + 1.9 then
-							showerScore = start + showerWalkTime + (start + 1.9 - showerArrival)
-
-							if (not bestTarget or showerScore < bestTarget.score) and not ((not opts.ignorefield or getFieldAt(k.Position)) and not (not opts.ignorefield and getFieldAt(k.Position) == currentField) or not (not opts.avoid or not isPathClear(k.Position, opts.avoid))) then
-								bestTarget = { v = k, score = showerScore }
-							end
-						end
-					end
-				end
-
-				if bestTarget then
-					return "Shower", bestTarget.v
-				end
+			do
+				local star = PM.shower(opts)
+				if star then return "Shower", star end
 			end
 
 			if not (not bestPrecise or not (bestPrecise.name == "Precise" or not not (preciseCount > 2))) then
@@ -50109,6 +50091,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			while true do
 				local pending
 				local link = tracked.tokenlink[token]
+				local reach = link and 2 or 4
+				if not link and PM.compact(options) then
+					local key = PM.key(token,PM.byName)
+					if key=="Haste" or key=="Blue Boost" then reach=2 end
+				end
 				local goal = token.Position
 				getHumanoid():MoveTo(goal)
 				local now = os.clock()
@@ -50120,7 +50107,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if not RunService.Heartbeat:Wait() then return end
 					if (token.Name ~= true and not token.Parent) or distanceTo(token.Position)>200
 						or (link and (not tracked.tokenlink[token] or fadingLink(token)))
-						or (not link and PM.active(options) and not tracked.tokens[token]) then
+						or (not link and PM.active(options) and (not tracked.tokens[token] or (token.Name~=true and token.Transparency>=0.8))) then
 						PM.cancelWalk(goal)
 						return true
 					end
@@ -50129,10 +50116,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						tracked.tokenlink[token] = nil
 						return true
 					end
+					if not link and PM.yieldToShower(options) then return true end
 					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,token,visited)
 					if pending then break end
 					local remaining = distanceTo(token.Position,true)
-					if PM.active(options) and remaining >= (link and 2 or 4) then
+					if PM.active(options) and remaining >= reach then
 						local t = os.clock()
 						if remaining < bestDistance-0.7 then
 							bestDistance, progressed, retried = remaining, t, false
@@ -50153,7 +50141,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							return true
 						end
 					else
-						if remaining < 4 or deadline < os.clock() or os.clock() - now > 4 then
+						if remaining < reach or deadline < os.clock() or os.clock() - now > 4 then
 							break
 						end
 					end
@@ -50219,8 +50207,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 				local pending
 				if options then
-					-- Petals are short-lived. Only an enabled Link may divert this walk.
-					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,nil,nil,trackedKey=="petals")
+					if trackedKey ~= "showers" and PM.yieldToShower(options) then return true end
+					-- Stay in the landing circle until the star falls, except for an enabled Link.
+					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,nil,nil,trackedKey=="showers")
 				end
 				if pending then return collectToken(pending, options) end
 
@@ -50246,10 +50235,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 
+				if trackedKey=="showers" and options and os.clock()-now>2.1 then break end
 				if (longTimeout and 5 or 3) < os.clock() - now then
 					break
 				end
 
+				if trackedKey=="bubbles" and options and PM.compact(options) and os.clock()-now>0.85 then
+					PM.cancelWalk(object.Position)
+					break
+				end
 				if not longTimeout then
 					if distanceTo(object.Position, true) < (reachDistance or 5) then
 						break
@@ -50286,6 +50280,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						local pending
 						pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink)
 						if pending then return collectToken(pending,options) end
+					end
+					if PM.yieldToShower(options) then return true end
+					if PM.compact(options) and (distanceTo(part.Position,true)>24 or os.clock()-now>1) then
+						PM.cancelWalk(part.Position)
+						break
 					end
 					if not part.Parent or os.clock() - now > 3 or distanceTo(part.Position, true) < 2 then
 						break
@@ -50762,8 +50761,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					return
 				else
 					local pending
+					if PM.yieldToShower(options) then return true end
 					if options then pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink) end
 					if pending then return collectToken(pending, options) end
+					if PM.compact(options) and os.clock()-now>1.5 then break end
 					if os.clock() - now > 6 or not ((targetObject.Name == true or targetObject.Parent) and (targetObject.Name ~= true or tracked[trackedKey][targetObject.ID]) and (targetObject.Name == true or not (targetObject.Attachment.BillboardGuiBack.FrontCircle1.Rotation < 90))) then
 						break
 					end
@@ -50795,14 +50796,19 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if options.avoid then options.avoid=table.clone(options.avoid) end
 			end
 			local targetKind, targetObject = pickTarget(options)
-			if targetKind=="Cloud" or targetKind=="Puppy Ball" or targetKind=="Duped" or targetKind=="Shower"
-				or targetKind=="Coconut" or targetKind=="Combo Coconut" or targetKind=="Duped Bear" or targetKind=="Duped Smiley" then
-				if not PM.near(PM.anchor(options),targetObject.Position)
-					or (PM.compact(options) and not cfg.autofarm.farmballoons2 and distanceTo(targetObject.Position,true)>24) then
-					local first,last=PM.choose(options)
-					if first or last then return collectToken((first or last).v,options) end
-					return
+			if PM.compact(options) and (targetKind=="Bubble" or targetKind=="Cloud" or targetKind=="Puppy Ball"
+				or targetKind=="Duped" or targetKind=="Duped Smiley" or targetKind=="Duped Bear"
+				or targetKind=="Coconut" or targetKind=="Combo Coconut") then
+				local first,last = PM.scan(options)
+				local distance = distanceTo(targetObject.Position,true)
+				local limit = targetKind=="Bubble" and 20 or 24
+				local outside = distance>limit or (cfg.autofarm.farmballoons2 and not questTasks:check(targetObject.Position))
+				-- Do not keep a nearby pickup waiting behind a distant bubble or a slow charge.
+				if first then return collectToken(first.v,options) end
+				if last and (outside or last.d<=distance+4 or (last.d<=24 and targetKind~="Bubble")) then
+					return collectToken(last.v,options)
 				end
+				if outside then return end
 			end
 			if targetKind == "Token" then
 				return collectToken(targetObject, options)
@@ -50873,7 +50879,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			if targetKind == "Bubble" then
-				return collectObject(targetObject, "bubbles", 8.5, nil, nil, nil, true, options)
+				return collectObject(targetObject, "bubbles", PM.compact(options) and 4 or 8.5, nil, nil, nil, true, options)
 			end
 
 			if targetKind == "Flame" then
@@ -50890,22 +50896,34 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return collectObject(targetObject, nil, nil, nil, nil, nil, nil, options)
 		end
 
+		function PM.idleTarget(options,center)
+			local root = getRootPart().Position
+			-- A small circuit around a stable anchor avoids repeated short reversals.
+			if PM.idleField~=currentField or not PM.idleOrigin or distanceTo(PM.idleOrigin,true)>16 then
+				PM.idleField, PM.idleOrigin, PM.idleIndex = currentField,root,0
+			end
+			if center and distanceTo(center,true)<=10 then PM.idleOrigin=center end
+			for i=1,6 do
+				PM.idleIndex = (PM.idleIndex+1)%6
+				local angle=PM.idleIndex*math.pi/3
+				local base=PM.idleOrigin
+				local target=Vector3.new(base.X+9*math.cos(angle),position.Y,base.Z+9*math.sin(angle))
+				local d=distanceTo(target,true)
+				if d>=7 and d<=12 and getFieldAt(target)==currentField
+					and not (options.avoid and isPathClear(target,options.avoid)) then return target end
+			end
+			PM.idleOrigin=nil
+		end
+
 		farmStep = function(options)
 			if not collectTarget(options) and not options.ignoreflower and (not nextMoveTime or nextMoveTime < os.clock()) then
 				local center = PM.anchor(options)
 				local target
 				local localOnly = PM.compact(options) and not cfg.autofarm.farmballoons2
-				if localOnly and (not center or distanceTo(center,true)>18) then
-					-- Never cross the field just to reach an empty idle point.
-					nextMoveTime = os.clock()+0.2
-					return
-				end
-				if center then
+				if localOnly then
+					target=PM.idleTarget(options,center)
+				elseif center then
 					target = center + Vector3.new(math.random(-6,6),0,math.random(-6,6))
-					if localOnly and distanceTo(target,true)>12 then
-						nextMoveTime = os.clock()+0.2
-						return
-					end
 					if getFieldAt(target) ~= currentField or (options.avoid and isPathClear(target,options.avoid)) then target=nil end
 				else
 					target = randomFieldPosition(options)
@@ -50918,7 +50936,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 					if distance > 5 then
 						local travelTime = distance / getHumanoid().WalkSpeed
-						nextMoveTime = os.clock() + (travelTime > 1 and 1 or travelTime)
+						nextMoveTime = os.clock() + (localOnly and math.clamp(travelTime,0.35,1) or math.min(1,travelTime))
 						getHumanoid():MoveTo(target)
 					else
 						nextMoveTime = os.clock() + 0.2

@@ -45198,17 +45198,29 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if best and best.rank<rank then return end
 				local pos=token.Position
 				if opts.checkheight and math.abs(pos.Y-getRootPart().Position.Y)>=6 then return end
-				if opts.range and opts.origin and (opts.origin-pos).Magnitude>=opts.range then return end
+				if opts.range and opts.origin and not (key=="Token Link" and opts.pmBloom) and (opts.origin-pos).Magnitude>=opts.range then return end
 				local field=getFieldAt(pos)
 				if (opts.ignorefield and field) or (not opts.ignorefield and field~=currentField) then return end
 				if opts.avoid and isPathClear(pos,opts.avoid) then return end
 				if distanceTo(pos)>200 then return end
-				if not opts.skipoverlap and (farm.farmballoons2 or farm.farmmarks) and not questTasks:check(pos) then return end
+				-- Link collects the field remotely. Balloon overlap is only a preference for it.
+				local bypassBalloon=key=="Token Link" and farm.farmballoons2 and questTasks.itemtype~="marks"
+				if not opts.skipoverlap and not bypassBalloon and (farm.farmmarks or farm.farmballoons2) and not questTasks:check(pos) then return end
 				local d=distanceTo(pos,true)
 				if not best or rank<best.rank or d<best.d then best={v=token,d=d,rank=rank,key=key} end
 			end
 			for token in pairs(tracked.tokenlink) do consider(token) end
-			for token in pairs(tracked.tokens) do consider(token) end
+			-- Skip the ordinary token pass when nothing can tie or beat Link.
+			local scanOthers=true
+			if best and best.key=="Token Link" then
+				scanOthers=false
+				for key,rank in pairs(ranks) do
+					if key~=best.key and rank<=best.rank then scanOthers=true break end
+				end
+			end
+			if scanOthers then
+				for token in pairs(tracked.tokens) do consider(token) end
+			end
 			if visited then
 				if best and old then visited[old]=true end
 				return best and best.v
@@ -45219,10 +45231,20 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return best
 		end
 
-		function PM.redirect(opts,nextScan)
-			if not PM.active(opts) then return nearestLink(opts),nextScan end
-			if os.clock()<nextScan then return nil,nextScan end
-			return PM.scan(opts,nil,{}),os.clock()+0.15
+		function PM.redirect(opts,nextScan,lastLink,moving,visited)
+			if not PM.active(opts) then
+				if moving and tracked.tokenlink[moving] then return nil,nextScan end
+				return nearestLink(opts),nextScan
+			end
+			-- A newly tracked Link wakes the scan immediately, even during short walks.
+			local link=next(tracked.tokenlink)
+			local now=os.clock()
+			if now<nextScan and (not link or link==lastLink) then return nil,nextScan,link end
+			return PM.scan(opts,moving,visited or {}),now+0.15,link
+		end
+
+		function PM.cloudReady(opts)
+			return cfg.autofarm.farmclouds and (not PM.active(opts) or os.clock()>=(PM.cloudRetry or 0))
 		end
 
 		function PM.choose(opts)
@@ -45263,8 +45285,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		pickTarget = function(opts)
-			local link = not PM.active(opts) and nearestLink(opts)
-			if link then return "Token", link end
+			if not PM.active(opts) then
+				local link=nearestLink(opts)
+				if link then return "Token",link end
+			elseif next(tracked.tokenlink) then
+				-- Consult the configured order before a timed object can claim movement.
+				local first=PM.scan(opts)
+				if first and first.key=="Token Link" then return "Token",first.v end
+			end
 
 			local fallbackToken = nil
 			local bestToken = nil
@@ -45304,7 +45332,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					if not opts.loot then
-						if autofarm.farmclouds then
+						if PM.cloudReady(opts) then
 							scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 							if scale < 0.25 then
@@ -45636,7 +45664,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 
 						if not opts.loot then
-							if autofarm.farmclouds then
+							if PM.cloudReady(opts) then
 								scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 								if scale < 0.25 then
@@ -45991,7 +46019,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					if not opts.loot then
-						if autofarm.farmclouds then
+						if PM.cloudReady(opts) then
 							scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 							if scale < 0.25 then
@@ -46580,7 +46608,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					if not opts.loot then
-						if autofarm.farmclouds then
+						if PM.cloudReady(opts) then
 							scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 							if scale < 0.25 then
@@ -46920,7 +46948,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					if not opts.loot then
-						if autofarm.farmclouds then
+						if PM.cloudReady(opts) then
 							scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 							if scale < 0.25 then
@@ -47238,6 +47266,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					return
 				end
 
+				opts.pmBloom = PM.active(opts) and not opts.range
 				opts.origin = bestBloom.v.Position
 				opts.range = 25
 
@@ -47248,7 +47277,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 
 				if not opts.loot then
-					if autofarm.farmclouds then
+					if PM.cloudReady(opts) then
 						scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 						if scale < 0.25 then
@@ -47826,7 +47855,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 
 							if not opts.loot then
-								if autofarm.farmclouds then
+								if PM.cloudReady(opts) then
 									scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 									if scale < 0.25 then
@@ -48166,7 +48195,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 
 							if not opts.loot then
-								if autofarm.farmclouds then
+								if PM.cloudReady(opts) then
 									scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 									if scale < 0.25 then
@@ -48484,6 +48513,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							return
 						end
 
+						opts.pmBloom = PM.active(opts) and not opts.range
 						opts.origin = bestBloom.v.Position
 						opts.range = 25
 
@@ -48494,7 +48524,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 
 						if not opts.loot then
-							if autofarm.farmclouds then
+							if PM.cloudReady(opts) then
 								scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 								if scale < 0.25 then
@@ -49080,7 +49110,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 
 				if not opts.loot then
-					if autofarm.farmclouds then
+					if PM.cloudReady(opts) then
 						scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 						if scale < 0.25 then
@@ -49420,7 +49450,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 
 				if not opts.loot then
-					if autofarm.farmclouds then
+					if PM.cloudReady(opts) then
 						scale = buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0
 
 						if scale < 0.25 then
@@ -49738,6 +49768,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return
 			end
 
+			opts.pmBloom = PM.active(opts) and not opts.range
 			opts.origin = bestBloom.v.Position
 			opts.range = 25
 
@@ -49748,7 +49779,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			if not opts.loot then
-				if autofarm.farmclouds then
+				if PM.cloudReady(opts) then
 					if (buffs.Cloud and buffs.Cloud.Size.Y.Scale or 0) < 0.25 then
 						for k in pairs(tracked.clouds) do
 							if not ((not opts.ignorefield or getFieldAt(k.Plane.Position)) and not (not opts.ignorefield and getFieldAt(k.Plane.Position) == currentField) or not (not opts.avoid or not isPathClear(k.Plane.Position, opts.avoid))) then
@@ -50057,32 +50088,41 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		local function collectToken(token, options)
-			local visited, nextScan = {}, os.clock()+0.15
+			local visited, nextScan, lastLink = {}, os.clock()+0.15, nil
 			while true do
 				local pending
 				local link = tracked.tokenlink[token]
 				getHumanoid():MoveTo(token.Position)
-				local deadline = os.clock() + 1 + distanceTo(token.Position, true) / getHumanoid().WalkSpeed
 				local now = os.clock()
+				local bestDistance = distanceTo(token.Position, true)
+				local deadline = now + 1 + bestDistance / math.max(1,getHumanoid().WalkSpeed)
+				local progressed, retried = now, false
 
 				while true do
 					if not RunService.Heartbeat:Wait() or not ((token.Name == true or token.Parent) and not (distanceTo(token.Position) > 200)) then
 						return
 					end
-					if PM.active(options) then
-						if not link and not tracked.tokens[token] then return end
-						if os.clock() >= nextScan then
-							nextScan = os.clock()+0.15
-							pending = PM.scan(options,token,visited)
-							if pending then break end
+					if link and not tracked.tokenlink[token] then return true end
+					if not link and PM.active(options) and not tracked.tokens[token] then return end
+					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,token,visited)
+					if pending then break end
+					local remaining = distanceTo(token.Position,true)
+					if PM.active(options) and remaining >= (link and 2 or 4) then
+						local t = os.clock()
+						if remaining < bestDistance-0.7 then
+							bestDistance, progressed, retried = remaining, t, false
 						end
-					elseif not link then
-						pending = nearestLink(options)
-						if pending then break end
+						-- A stopped MoveTo must not discard a token that still exists.
+						if t>deadline or t-now>4 or t-progressed>1 then
+							retryAfter[token]=t+0.6
+							return true
+						elseif not retried and t-progressed>0.45 then
+							retried=true
+							getHumanoid():MoveTo(token.Position)
+						end
 					end
 					if link then
-						if not tracked.tokenlink[token] then return true end
-						if distanceTo(token.Position, true) < 2 then
+						if remaining < 2 then
 							-- Hidden tokens only have a lifetime. Visible ones can confirm removal.
 							if token.Name == true then
 								tracked.tokenlink[token] = nil
@@ -50096,7 +50136,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							return true
 						end
 					else
-						if distanceTo(token.Position, true) < 4 or deadline < os.clock() or os.clock() - now > 4 then
+						if remaining < 4 or deadline < os.clock() or os.clock() - now > 4 then
 							break
 						end
 					end
@@ -50116,8 +50156,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 
 			local now = os.clock()
-			local nextScan = now+0.15
-
+			local nextScan, lastLink = now+0.15, nil
+			local underCloud
 
 			while true do
 				if cloudMode then
@@ -50131,11 +50171,29 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 
 				local pending
-				if options then pending,nextScan = PM.redirect(options,nextScan) end
+				if options then pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink) end
 				if pending then return collectToken(pending, options) end
 
 				if not ((object.Name == true or object.Parent) and (object.Name ~= true or not trackedKey or not (not hasId and not tracked[trackedKey][object] or not (not hasId or tracked[trackedKey][object.ID])))) then
 					break
+				end
+
+				if options and PM.active(options) then
+					if cloudMode then
+						-- Allow the buff to replicate without camping under an unresponsive cloud.
+						if distanceTo(object.Position,true)<=6 then
+							underCloud=underCloud or os.clock()
+							if os.clock()-underCloud>=0.65 then
+								PM.cloudRetry=os.clock()+1.5
+								return true
+							end
+						else
+							underCloud=nil
+						end
+					elseif longTimeout and trackedKey and not tracked[trackedKey][object] then
+						-- A falling coconut can change into a combo target while still parented.
+						return true
+					end
 				end
 
 				if (longTimeout and 5 or 3) < os.clock() - now then
@@ -50166,13 +50224,19 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return true
 		end
 
-		local function waitUntilNear(part)
+		local function waitUntilNear(part, options)
+			local nextScan, lastLink = os.clock()+0.15, nil
 			local now = os.clock()
 
 			while true do
 				if not RunService.Heartbeat:Wait() then
 					return
 				else
+					if PM.active(options) then
+						local pending
+						pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink)
+						if pending then return collectToken(pending,options) end
+					end
 					if not part.Parent or os.clock() - now > 3 or distanceTo(part.Position, true) < 2 then
 						break
 					end
@@ -50641,14 +50705,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			local now = os.clock()
-			local nextScan = now+0.15
+			local nextScan, lastLink = now+0.15, nil
 
 			while true do
 				if not RunService.Heartbeat:Wait() then
 					return
 				else
 					local pending
-					if options then pending,nextScan = PM.redirect(options,nextScan) end
+					if options then pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink) end
 					if pending then return collectToken(pending, options) end
 					if os.clock() - now > 6 or not ((targetObject.Name == true or targetObject.Parent) and (targetObject.Name ~= true or tracked[trackedKey][targetObject.ID]) and (targetObject.Name == true or not (targetObject.Attachment.BillboardGuiBack.FrontCircle1.Rotation < 90))) then
 						break
@@ -50664,11 +50728,22 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end
 
-			tracked[trackedKey][targetObject] = nil
+			if targetObject.Name==true and options and PM.active(options) then
+				if tracked[trackedKey][targetObject.ID]==targetObject then
+					tracked[trackedKey][targetObject.ID]=nil
+				end
+			else
+				tracked[trackedKey][targetObject]=nil
+			end
 			return true
 		end
 
 		collectTarget = function(options)
+			-- Keep temporary bloom radius and precise exclusions local to one chase.
+			if PM.active(options) then
+				options=table.clone(options)
+				if options.avoid then options.avoid=table.clone(options.avoid) end
+			end
 			local targetKind, targetObject = pickTarget(options)
 			if targetKind == "Token" then
 				return collectToken(targetObject, options)
@@ -50711,7 +50786,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			if targetKind == "Puppy Ball" then
-				return waitUntilNear(targetObject)
+				return waitUntilNear(targetObject, options)
 			end
 
 			if targetKind == "Duped Smiley" then

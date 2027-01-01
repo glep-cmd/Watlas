@@ -6885,7 +6885,7 @@ do
 			error("return", 0)
 		end
 
-		for _, waypoint in ipairs(path) do
+		for index, waypoint in ipairs(path) do
 			checkFollow()
 			if not (not state.break1 and getHumanoid().Health ~= 0) then
 				break
@@ -6905,12 +6905,17 @@ do
 				checkFollow()
 			end
 			local function airborne()
+				if not jump then return human.FloorMaterial == Enum.Material.Air end
 				local mode = human:GetState()
 				return mode == Enum.HumanoidStateType.Jumping or mode == Enum.HumanoidStateType.Freefall
 					or human.FloorMaterial == Enum.Material.Air or localPlayer.Character:FindFirstChild("Glider")
 			end
 			local function belowTarget()
 				return jump and root.Position.Y < waypoint.Position.Y - 2
+			end
+			-- Steer toward the next walking point in flight, but land before finishing.
+			local function reached(distance)
+				return distance <= 4 and not belowTarget() and (index < #path or not airborne())
 			end
 
 			if waypoint.Label == "Jump1" and human.WalkSpeed > 55 then
@@ -6935,14 +6940,14 @@ do
 			local elapsed, idle = 0, 0
 			local wasAirborne, retried = false, false
 			human:MoveTo(waypoint.Position)
-			while distanceTo(waypoint.Position, true) > 4 or belowTarget() do
+			while not reached(distanceTo(waypoint.Position, true)) do
 				local dt = RunService.Heartbeat:Wait()
 				checkMove()
 				local remaining = distanceTo(waypoint.Position, true)
-				if remaining <= 4 and not belowTarget() then break end
+				if reached(remaining) then break end
 				elapsed += dt
 				-- Keep the overall timeout running in flight. Measure stalls from touchdown.
-				if jump and airborne() then
+				if airborne() then
 					wasAirborne, idle = true, 0
 				elseif wasAirborne then
 					wasAirborne, best, idle = false, remaining, 0

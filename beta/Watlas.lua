@@ -6896,67 +6896,65 @@ do
 				checkFollow(true)
 				continue
 			end
-			local position2 = getRootPart().Position
-
-			if not (waypoint.Label ~= "Jump1" or not (getHumanoid().WalkSpeed > 55)) then
-				task.wait(0.1)
-			end
-
-			if waypoint.Label == "Jump" or waypoint.Label == "Jump1" then
-				local now = os.clock()
-
-				while distanceTo(waypoint.Position, true) > 4 do
-					checkFollow()
-					if getHumanoid().Jump then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-						break
-					elseif getHumanoid():GetState() == Enum.HumanoidStateType.Freefall then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-						break
-					elseif getHumanoid():GetState() == Enum.HumanoidStateType.Landed then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-						break
-					elseif localPlayer.Character:FindFirstChild("Glider") then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-					end
-
-					break
-				end
-
-				if distanceTo(waypoint.Position, true) > 4 or math.abs(position2.Y - waypoint.Position.Y) > 2 then
-					disableJumpRequests()
-				end
-			end
-
 			local human, root = getHumanoid(), getRootPart()
-			local best = distanceTo(waypoint.Position, true)
-			local elapsed, idle = 0, 0
-			human:MoveTo(waypoint.Position)
-			while distanceTo(waypoint.Position, true) > 4 do
-				local dt = RunService.Heartbeat:Wait()
+			local jump = waypoint.Label == "Jump" or waypoint.Label == "Jump1"
+			local function checkMove()
 				if state.break1 or human.Health <= 0 or not root.Parent or root.Parent ~= localPlayer.Character then
 					error("return", 0)
 				end
 				checkFollow()
+			end
+			local function airborne()
+				local mode = human:GetState()
+				return mode == Enum.HumanoidStateType.Jumping or mode == Enum.HumanoidStateType.Freefall
+					or human.FloorMaterial == Enum.Material.Air or localPlayer.Character:FindFirstChild("Glider")
+			end
+			local function belowTarget()
+				return jump and root.Position.Y < waypoint.Position.Y - 2
+			end
+
+			if waypoint.Label == "Jump1" and human.WalkSpeed > 55 then
+				task.wait(0.1)
+				checkMove()
+			end
+
+			if jump then
+				local deadline = os.clock() + 4
+				while (distanceTo(waypoint.Position, true) > 4 or belowTarget()) and os.clock() < deadline
+					and (human.Jump or airborne() or human:GetState() == Enum.HumanoidStateType.Landed) do
+					RunService.Heartbeat:Wait()
+					checkMove()
+				end
+
+				if (distanceTo(waypoint.Position, true) > 4 or belowTarget()) and not airborne() then
+					disableJumpRequests()
+				end
+			end
+
+			local best = distanceTo(waypoint.Position, true)
+			local elapsed, idle = 0, 0
+			local wasAirborne, retried = false, false
+			human:MoveTo(waypoint.Position)
+			while distanceTo(waypoint.Position, true) > 4 or belowTarget() do
+				local dt = RunService.Heartbeat:Wait()
+				checkMove()
 				local remaining = distanceTo(waypoint.Position, true)
-				if remaining <= 4 then break end
+				if remaining <= 4 and not belowTarget() then break end
 				elapsed += dt
-				if remaining <= best - 0.25 then
+				-- Keep the overall timeout running in flight. Measure stalls from touchdown.
+				if jump and airborne() then
+					wasAirborne, idle = true, 0
+				elseif wasAirborne then
+					wasAirborne, best, idle = false, remaining, 0
+				elseif remaining <= best - 0.25 then
 					best, idle = remaining, 0
 				else
 					idle += dt
+				end
+				if jump and not retried and idle >= 0.35 and elapsed < 8 and not human.Jump then
+					retried, best, idle = true, remaining, 0
+					disableJumpRequests()
+					human:MoveTo(waypoint.Position)
 				end
 				if idle >= 1 or elapsed >= 8 then
 					stopMovement()

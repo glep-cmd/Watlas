@@ -45182,12 +45182,49 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return not center or (center.X-pos.X)^2 + (center.Z-pos.Z)^2 <= 24^2
 		end
 
-		function PM.scan(opts,moving,visited,linkOnly)
+		-- Use horizontal velocity, not facing: the player may be turned toward a balloon.
+		function PM.turnCost(root,pos)
+			local v = root.AssemblyLinearVelocity
+			if not v then return 0 end
+			local dx,dz = pos.X-root.Position.X,pos.Z-root.Position.Z
+			local speed2, length2 = v.X*v.X+v.Z*v.Z, dx*dx+dz*dz
+			if speed2<16 or length2<16 then return 0 end
+			local cosine = (dx*v.X+dz*v.Z)/math.sqrt(speed2*length2)
+			return 5*(1-math.clamp(cosine,-1,1))
+		end
+
+		function PM.routeToken(candidates,center)
+			local root = getRootPart()
+			local best,reserve
+			for _,p in ipairs(candidates) do
+				local turn = PM.turnCost(root,p.pos)
+				local neighbors = 0
+				-- Bound work in crowded fields. Count only eligible ordinary pickups.
+				if #candidates<=48 then
+					for _,q in ipairs(candidates) do
+						if p~=q and (p.pos.X-q.pos.X)^2+(p.pos.Z-q.pos.Z)^2<=100 then
+							neighbors+=1
+							if neighbors==3 then break end
+						end
+					end
+				end
+				local outside = not PM.near(center,p.pos)
+				p.cost = p.d + turn + (outside and 5 or 0) - neighbors*2
+				if p.d<=24 then
+					if not best or p.rank<best.rank or (p.rank==best.rank and p.cost<best.cost) then best=p end
+				elseif turn<7 and (neighbors>0 or p.d<=28 or (center and not outside)) then
+					if not reserve or p.cost<reserve.cost then reserve=p end
+				end
+			end
+			return best,reserve
+		end
+
+		function PM.scan(opts,moving,visited,linkOnly,neededOnly)
 			local farm=cfg.autofarm
 			local ranks,rows=PM.ranks(farm.prioritymanager)
 			local center=PM.anchor(opts)
 			local localOnly=PM.compact(opts) and not farm.farmballoons2
-			local reserve
+			local route=localOnly and not visited and {}
 			local old=moving and PM.key(moving,rows)
 			local from=rows[old]
 			if from and from.rule=="never" then return end
@@ -45197,6 +45234,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if token.Name~=true and (not token.Parent or token.Transparency>=0.8) then return end
 				local key,id=PM.key(token,rows)
 				if linkOnly and key~="Token Link" then return end
+				if neededOnly and key~="Token Link" and key~="Haste" and key~="Blue Boost" then return end
 				local rank=ranks[key]
 				if not rank or not id or (farm.ignorehoneytokens and (id=="1472135114" or id=="2028574353")) then return end
 				if visited and (visited[key] or not PM.allowed(from,rows[key],rank,ranks[old] or math.huge)) then return end
@@ -45210,20 +45248,22 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if distanceTo(pos)>200 then return end
 				-- Only needed stacks and Link may take us away from the group.
 				local urgent=key=="Token Link" or ((key=="Haste" or key=="Blue Boost") and not (rows[key].keep and PM.maintained(rows[key])))
+				if neededOnly and not urgent then return end
 				local bypassBalloon=urgent and farm.farmballoons2 and questTasks.itemtype~="marks"
 				if not opts.skipoverlap and not bypassBalloon and (farm.farmmarks or farm.farmballoons2) and not questTasks:check(pos) then return end
 				local d=distanceTo(pos,true)
-				if not urgent and localOnly and d>24 then
-					-- Expand only when no nearby pickup exists. Never interrupt a walk for this.
-					if not visited and d<=38 and (not reserve or d<reserve.d) then
-						reserve={v=token,d=d,rank=rank,key=key}
-					end
+				if not urgent and route then
+					if d<=38 then table.insert(route,{v=token,pos=pos,d=d,rank=rank,key=key}) end
 					return
 				end
+				if not urgent and localOnly and (d>24 or (moving and distanceTo(moving.Position,true)<7)) then return end
 				if not urgent and not localOnly and not PM.near(center,pos) then return end
 				local cost=d
-				if localOnly and not urgent and not PM.near(center,pos) then cost+=4 end
-				if not best or rank<best.rank or cost<best.cost then best={v=token,d=d,rank=rank,key=key,cost=cost} end
+				if localOnly and not urgent then
+					if not PM.near(center,pos) then cost+=4 end
+					if moving and PM.turnCost(getRootPart(),pos)>7 and d>10 then return end
+				end
+				if not best or rank<best.rank or cost<best.cost then best={v=token,d=d,rank=rank,key=key,cost=cost,urgent=urgent} end
 			end
 			for token in pairs(tracked.tokenlink) do
 				if not fadingLink(token) then consider(token) end
@@ -45243,14 +45283,18 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if best and old then visited[old]=true end
 				return best and best.v
 			end
-			if not best and reserve then return nil,reserve end
+			if route and #route>0 then
+				local ordinary,reserve=PM.routeToken(route,center)
+				if ordinary and (not best or ordinary.rank<best.rank) then best=ordinary end
+				if not best and reserve then return nil,reserve end
+			end
 			if best and (best.key=="Other Tokens" and best.rank==#farm.prioritymanager.rows or best.rank>#farm.prioritymanager.rows) then
 				return nil,best
 			end
 			return best
 		end
 
-		function PM.redirect(opts,nextScan,lastLink,moving,visited,linkOnly)
+		function PM.redirect(opts,nextScan,lastLink,moving,visited,linkOnly,neededOnly)
 			if not PM.active(opts) then
 				if moving and tracked.tokenlink[moving] then return nil,nextScan end
 				return nearestLink(opts),nextScan
@@ -45260,7 +45304,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			if linkOnly and not link then return nil,nextScan,nil end
 			local now=os.clock()
 			if now<nextScan and (not link or link==lastLink) then return nil,nextScan,link end
-			return PM.scan(opts,moving,visited or {},linkOnly),now+0.15,link
+			return PM.scan(opts,moving,visited or {},linkOnly,neededOnly),now+0.15,link
 		end
 
 		function PM.cloudReady(opts)
@@ -45306,6 +45350,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 		function PM.nextPetal(opts)
 			local candidates, now = {}, os.clock()
+			local compact = PM.compact(opts)
+			local speed = math.max(1,getHumanoid().WalkSpeed)
+			local root = getRootPart()
 			for part, born in pairs(tracked.petals) do
 				if touchedMarks[part] or (part.Name ~= true and not part.Parent) then continue end
 				local pos = part.Position
@@ -45325,13 +45372,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				-- only to rank routes, never to discard a live instance.
 				local left = age and 2-age or math.huge
 				if part.Name == true and part.Expires then left = part.Expires-now end
-				table.insert(candidates,{part=part, x=pos.X, z=pos.Z, d=distance, left=left})
+				if compact and (distance>38 or (distance-5)/speed+0.05>left) then continue end
+				local turn = compact and PM.turnCost(root,pos) or 0
+				table.insert(candidates,{part=part, x=pos.X, z=pos.Z, d=distance, left=left, turn=turn})
 			end
 			if #candidates < 2 then return candidates[1] and candidates[1].part end
 
 			table.sort(candidates,function(a,b) return a.d < b.d end)
-			local speed = math.max(1,getHumanoid().WalkSpeed)
-			local root = getRootPart().Position
 			local best, count, cost = candidates[1], 0, math.huge
 			-- Bound the search to four stops among eight nearby petals. Replan
 			-- at every pass using fresh positions, including new arrivals.
@@ -45345,7 +45392,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local travel = math.max(0,length-5)
 					local arrival = time+travel/speed
 					if arrival > p.left then continue end
-					local score = total+arrival
+					local score = total+arrival+(depth==1 and p.turn/speed or 0)
 					if depth > count or (depth == count and score < cost) then
 						best,count,cost = first or p,depth,score
 					end
@@ -45357,7 +45404,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 			end
-			visit(root.X,root.Z,0,1,nil,0)
+			visit(root.Position.X,root.Position.Z,0,1,nil,0)
 			return best.part
 		end
 
@@ -45365,6 +45412,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			if opts.nowait or not cfg.autofarm.farmshowers or not next(tracked.showers) then return end
 			local now, speed = os.clock(), math.max(1,getHumanoid().WalkSpeed)
 			local best, deadline, nearest
+			local route = PM.compact(opts) and {}
 			for star, born in pairs(tracked.showers) do
 				local pos = star.Position
 				local expires = (star.Name == true and star.Start or born) + 1.9
@@ -45373,11 +45421,67 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local field = getFieldAt(pos)
 				if (opts.ignorefield and field) or (not opts.ignorefield and field~=currentField) then continue end
 				if opts.avoid and isPathClear(pos,opts.avoid) then continue end
+				if route then
+					if distance<=40 then
+						table.insert(route,{star=star,pos=pos,t=expires-now,d=distance})
+					end
+					continue
+				end
 				if not best or expires < deadline-0.1 or (math.abs(expires-deadline)<=0.1 and distance<nearest) then
 					best,deadline,nearest = star,expires,distance
 				end
 			end
+			if not route or #route==0 then return best end
+
+			-- A star requires staying until impact. Only count a second landing
+			-- when the gap between impacts covers the walk from the first circle.
+			table.sort(route,function(a,b) return a.t>b.t end)
+			local root = getRootPart()
+			local most,lowest = 0, math.huge
+			for i,p in ipairs(route) do
+				p.count,p.extra=1,0
+				for j=1,i-1 do
+					local q=route[j]
+					local gap=math.sqrt((p.pos.X-q.pos.X)^2+(p.pos.Z-q.pos.Z)^2)
+					if gap<=36 and math.max(0,gap-4)/speed+0.08<=q.t-p.t then
+						local cost=gap+q.extra
+						if q.count+1>p.count or (q.count+1==p.count and cost<p.extra) then
+							p.count,p.extra=q.count+1,cost
+						end
+					end
+				end
+				local cost=p.d+PM.turnCost(root,p.pos)+0.4*p.extra+speed*0.25*p.t
+				if p.count>most or (p.count==most and cost<lowest) then
+					best,most,lowest=p.star,p.count,cost
+				end
+			end
 			return best
+		end
+
+		-- Before a buff run, finish an imminent landing underfoot or cross a
+		-- settled petal on the same line. Never add a detour to Token Link.
+		function PM.onPath(opts,first)
+			if first.d<8 then return end
+			if cfg.autofarm.farmshowers and not opts.nowait then
+				for star,born in pairs(tracked.showers) do
+					local left=(star.Name==true and star.Start or born)+2-os.clock()
+					if left>0 and left<=0.35 and distanceTo(star.Position,true)<4
+						and getFieldAt(star.Position)==currentField
+						and not (opts.avoid and isPathClear(star.Position,opts.avoid)) then
+						return "Shower",star
+					end
+				end
+			end
+			if not (cfg.autofarm.farmblooms or cfg.autofarm.farmpetals) then return end
+			local p=PM.nextPetal(opts)
+			if not p then return end
+			local born=tracked.petals[p]
+			if type(born)=="number" and os.clock()-born<0.25 then return end
+			local distance=distanceTo(p.Position,true)
+			if distance>=first.d or distance>15 then return end
+			local goal=first.v.Position
+			local gap=math.sqrt((p.Position.X-goal.X)^2+(p.Position.Z-goal.Z)^2)
+			if distance<6 or distance+gap<=first.d+2 then return "Petal",p end
 		end
 
 		function PM.yieldToShower(opts)
@@ -45388,10 +45492,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			if not PM.active(opts) then
 				local link=nearestLink(opts)
 				if link then return "Token",link end
-			elseif next(tracked.tokenlink) then
-				-- Consult the configured order before a timed object can claim movement.
+			elseif next(tracked.tokenlink) or (PM.compact(opts) and (next(tracked.showers) or next(tracked.petals))) then
+				-- Do not start a timed detour ahead of a needed stack or Link.
 				local first=PM.scan(opts)
 				if first and first.key=="Token Link" then return "Token",first.v end
+				if first and first.urgent and PM.compact(opts) then
+					local kind,object=PM.onPath(opts,first)
+					if kind then return kind,object end
+					return "Token",first.v
+				end
 			end
 
 			local fallbackToken = nil
@@ -50092,9 +50201,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local pending
 				local link = tracked.tokenlink[token]
 				local reach = link and 2 or 4
+				local buffWalk = false
 				if not link and PM.compact(options) then
 					local key = PM.key(token,PM.byName)
-					if key=="Haste" or key=="Blue Boost" then reach=2 end
+					if key=="Haste" or key=="Blue Boost" then
+						reach=2
+						for _,row in ipairs(cfg.autofarm.prioritymanager.rows) do
+							if row.key==key then buffWalk=not row.keep or not PM.maintained(row) break end
+						end
+					end
 				end
 				local goal = token.Position
 				getHumanoid():MoveTo(goal)
@@ -50116,7 +50231,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						tracked.tokenlink[token] = nil
 						return true
 					end
-					if not link and PM.yieldToShower(options) then return true end
+					if not link and not buffWalk and PM.yieldToShower(options) then return true end
 					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,token,visited)
 					if pending then break end
 					local remaining = distanceTo(token.Position,true)
@@ -50167,7 +50282,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local launching = type(born) == "number" and os.clock()-born < 0.15
 					if not launching and distanceTo(pos,true) < 6 then break end
 					if os.clock()-started > 3 then return true end
-					if not goal or (pos.X-goal.X)^2 + (pos.Z-goal.Z)^2 >= 1 then
+					if PM.compact(opts) and distanceTo(pos,true)>42 then
+						PM.cancelWalk(destination)
+						return true
+					end
+					if not goal or (pos.X-goal.X)^2 + (pos.Z-goal.Z)^2 >= 4 then
 						goal = pos
 						destination = Vector3.new(pos.X,getRootPart().Position.Y,pos.Z)
 						getHumanoid():MoveTo(destination)
@@ -50180,6 +50299,12 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local vanished = not tracked.petals[part] or (part.Name ~= true and not part.Parent)
 				tracked.petals[part] = nil
 				part = PM.nextPetal(opts)
+				if part and PM.compact(opts) then
+					local first = PM.scan(opts)
+					if first and first.urgent and first.key~="Token Link" then
+						return collectToken(first.v,opts)
+					end
+				end
 				if vanished and not part and destination then PM.cancelWalk(destination) end
 			end
 			return true
@@ -50208,8 +50333,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local pending
 				if options then
 					if trackedKey ~= "showers" and PM.yieldToShower(options) then return true end
-					-- Stay in the landing circle until the star falls, except for an enabled Link.
-					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,nil,nil,trackedKey=="showers")
+					-- Commit to the last 0.35 seconds of a landing, except for Link.
+					local shower = trackedKey=="showers"
+					local born = shower and (object.Name==true and object.Start or tracked.showers[object])
+					local checkBuffs = born and PM.compact(options) and os.clock()-born<1.65
+					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,nil,nil,shower and not checkBuffs,checkBuffs)
 				end
 				if pending then return collectToken(pending, options) end
 
@@ -50235,7 +50363,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 
-				if trackedKey=="showers" and options and os.clock()-now>2.1 then break end
+				if trackedKey=="showers" and options then
+					local born = object.Name==true and object.Start or tracked.showers[object]
+					if not born or os.clock()-born>=2.05 then break end
+				end
 				if (longTimeout and 5 or 3) < os.clock() - now then
 					break
 				end

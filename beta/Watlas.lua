@@ -5647,7 +5647,7 @@ do
 		elseif (L == "Gust" or L == "TornadoInstance") and cfg.combat.killwindy then
 			tracked.avoid[n] = 22
 		elseif L == "PetalPart" and (cfg.autofarm.farmpetals or cfg.autofarm.farmblooms or cfg.autoquest.blooms) then
-			tracked.petals[n] = true
+			tracked.petals[n] = os.clock()
 		end
 	end))
 
@@ -45280,6 +45280,27 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return bestToken, fallbackToken
 		end
 
+		function PM.nextPetal(opts)
+			local best, nearest = nil, math.huge
+			for part in pairs(tracked.petals) do
+				if touchedMarks[part] or (part.Name ~= true and not part.Parent) then continue end
+				local pos = part.Position
+				if part.Name ~= true or part.ZoneName ~= currentFieldName then
+					local field = getFieldAt(pos)
+					if opts.ignorefield then
+						if field then continue end
+					elseif part.Name == true or field ~= currentField then
+						continue
+					end
+				end
+				local distance = distanceTo(pos,true)
+				if distance < nearest and not (opts.avoid and isPathClear(pos,opts.avoid)) then
+					best, nearest = part, distance
+				end
+			end
+			return best
+		end
+
 		pickTarget = function(opts)
 			if not PM.active(opts) then
 				local link=nearestLink(opts)
@@ -46349,7 +46370,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local bestPrecise = nil
 			local scorchingStarAura = autofarm.autoscorchingstar and buffs["Scorching Star Aura"]
 			local standInPrecise = cfg.convert.standInPrecise and localPlayer.CoreStats.Pollen.Value / localPlayer.CoreStats.Capacity.Value * 100 >= cfg.convert.standInPreciseAt
-			local precision, preciseMarkActive, preciseMarkCount, name, isPurpleMark, preciseKind, preciseDistance, precise2Kind, ownGroup, otherMark, sameGroupMark, precise2Distance, showerWalkTime, start, showerArrival, showerScore, start2, target3, now, start3, target2, now2, start4, petalDistance, target, now3, start5, duped, match, icon2, dupedDistance, coconutWalkTime, start6, coconutArrival, coconutScore, start7, bestBloom, Stem, bloomDistance
+			local precision, preciseMarkActive, preciseMarkCount, name, isPurpleMark, preciseKind, preciseDistance, precise2Kind, ownGroup, otherMark, sameGroupMark, precise2Distance, showerWalkTime, start, showerArrival, showerScore, start2, target3, now, start3, target2, now2, start4, target, now3, start5, duped, match, icon2, dupedDistance, coconutWalkTime, start6, coconutArrival, coconutScore, start7, bestBloom, Stem, bloomDistance
 
 			if not autofarm.farmcombococonuts then
 				if not (not standInPrecise and not autofarm.farmprecise and not autofarm.farmprecisemark) then
@@ -46507,28 +46528,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 
-				if not (not autofarm.farmblooms and not autofarm.farmpetals and not opts.petals) then
-					for k in pairs(tracked.petals) do
-						if not touchedMarks[k] then
-							if (not opts.ignorefield or getFieldAt(k.Position)) and (k.Name ~= true or k.ZoneName ~= currentFieldName) then
-								if k.Name == true or not (not opts.ignorefield and getFieldAt(k.Position) == currentField) then
-									continue
-								end
-							end
-
-							if not opts.avoid or not isPathClear(k.Position, opts.avoid) then
-								petalDistance = distanceTo(k.Position, true)
-
-								if not bestTarget or petalDistance < bestTarget.d then
-									bestTarget = { d = petalDistance, v = k }
-								end
-							end
-						end
-					end
-
-					if bestTarget then
-						return "Petal", bestTarget.v
-					end
+				if autofarm.farmblooms or autofarm.farmpetals or opts.petals then
+					local petal = PM.nextPetal(opts)
+					if petal then return "Petal", petal end
 				end
 
 				if not (not autofarm.farmdupedtokens and not opts.dupedtokensquest) then
@@ -47754,28 +47756,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						end
 
-						if not (not autofarm.farmblooms and not autofarm.farmpetals and not opts.petals) then
-							for k in pairs(tracked.petals) do
-								if not touchedMarks[k] then
-									if (not opts.ignorefield or getFieldAt(k.Position)) and (k.Name ~= true or k.ZoneName ~= currentFieldName) then
-										if k.Name == true or not (not opts.ignorefield and getFieldAt(k.Position) == currentField) then
-											continue
-										end
-									end
-
-									if not opts.avoid or not isPathClear(k.Position, opts.avoid) then
-										petalDistance = distanceTo(k.Position, true)
-
-										if not bestTarget or petalDistance < bestTarget.d then
-											bestTarget = { d = petalDistance, v = k }
-										end
-									end
-								end
-							end
-
-							if bestTarget then
-								return "Petal", bestTarget.v
-							end
+						if autofarm.farmblooms or autofarm.farmpetals or opts.petals then
+							local petal = PM.nextPetal(opts)
+							if petal then return "Petal", petal end
 						end
 
 						if not (not autofarm.farmdupedtokens and not opts.dupedtokensquest) then
@@ -49014,28 +48997,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end
 
-			if not (not autofarm.farmblooms and not autofarm.farmpetals and not opts.petals) then
-				for k in pairs(tracked.petals) do
-					if not touchedMarks[k] then
-						if (not opts.ignorefield or getFieldAt(k.Position)) and (k.Name ~= true or k.ZoneName ~= currentFieldName) then
-							if k.Name == true or not (not opts.ignorefield and getFieldAt(k.Position) == currentField) then
-								continue
-							end
-						end
-
-						if not opts.avoid or not isPathClear(k.Position, opts.avoid) then
-							petalDistance = distanceTo(k.Position, true)
-
-							if not bestTarget or petalDistance < bestTarget.d then
-								bestTarget = { d = petalDistance, v = k }
-							end
-						end
-					end
-				end
-
-				if bestTarget then
-					return "Petal", bestTarget.v
-				end
+			if autofarm.farmblooms or autofarm.farmpetals or opts.petals then
+				local petal = PM.nextPetal(opts)
+				if petal then return "Petal", petal end
 			end
 
 			if not (not autofarm.farmdupedtokens and not opts.dupedtokensquest) then
@@ -50146,14 +50110,36 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
-		collectObject = function(object, trackedKey, reachDistance, longTimeout, keepMoving, cloudMode, hasId, options)
-			local petal = trackedKey == "petals"
-			local goal = object.Position
-			local function ground(pos)
-				return Vector3.new(pos.X,getRootPart().Position.Y,pos.Z)
+		-- Cross the whole burst without waiting for individual petals to land.
+		function PM.sweepPetals(part, opts)
+			local nextScan, lastLink = os.clock()+0.15, nil
+			while part do
+				local started, goal = os.clock(), nil
+				while tracked.petals[part] and (part.Name == true or part.Parent) do
+					local pos = part.Position
+					local born = tracked.petals[part]
+					-- The first frames can still show the stem instead of the flight path.
+					local launching = type(born) == "number" and os.clock()-born < 0.15
+					if not launching and distanceTo(pos,true) < 6 then break end
+					if os.clock()-started > 3 then return true end
+					if not goal or (pos.X-goal.X)^2 + (pos.Z-goal.Z)^2 >= 1 then
+						goal = pos
+						getHumanoid():MoveTo(Vector3.new(pos.X,getRootPart().Position.Y,pos.Z))
+					end
+					if not RunService.Heartbeat:Wait() then return end
+					local pending
+					pending,nextScan,lastLink = PM.redirect(opts,nextScan,lastLink,nil,nil,true)
+					if pending then return collectToken(pending,opts) end
+				end
+				tracked.petals[part] = nil
+				part = PM.nextPetal(opts)
 			end
-			if distanceTo(goal, true) >= (reachDistance or 5) then
-				getHumanoid():MoveTo(petal and ground(goal) or goal)
+			return true
+		end
+
+		collectObject = function(object, trackedKey, reachDistance, longTimeout, keepMoving, cloudMode, hasId, options)
+			if distanceTo(object.Position, true) >= (reachDistance or 5) then
+				getHumanoid():MoveTo(object.Position)
 			end
 
 			local now = os.clock()
@@ -50197,23 +50183,6 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					elseif longTimeout and trackedKey and not tracked[trackedKey][object] then
 						-- A falling coconut can change into a combo target while still parented.
 						return true
-					end
-				end
-
-				if petal then
-					local pos = object.Position
-					local elapsed = os.clock()-now
-					-- The part spawns at the stem before flying out. Track its XZ until landing.
-					if (pos.X-goal.X)^2 + (pos.Z-goal.Z)^2 >= 1 then
-						goal = pos
-						getHumanoid():MoveTo(ground(pos))
-					end
-					if elapsed > 3 then
-						-- Leave a live petal eligible for another attempt.
-						return true
-					end
-					if object.Name ~= true and (elapsed < 0.18 or pos.Y > getRootPart().Position.Y+1) then
-						continue
 					end
 				end
 
@@ -50831,7 +50800,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			if targetKind == "Petal" then
-				return collectObject(targetObject, "petals", 2, nil, nil, nil, nil, options)
+				return PM.sweepPetals(targetObject, options)
 			end
 
 			if targetKind == "Cloud" then

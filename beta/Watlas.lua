@@ -45182,7 +45182,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return rows[key] and key or "Other Tokens",id
 		end
 
-		function PM.scan(opts,moving,visited)
+		function PM.scan(opts,moving,visited,linkOnly)
 			local farm=cfg.autofarm
 			local ranks,rows=PM.ranks(farm.prioritymanager)
 			local old=moving and PM.key(moving,rows)
@@ -45192,6 +45192,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local function consider(token)
 				if token==moving or (retryAfter[token] or 0)>os.clock() then return end
 				local key,id=PM.key(token,rows)
+				if linkOnly and key~="Token Link" then return end
 				local rank=ranks[key]
 				if not rank or not id or (farm.ignorehoneytokens and (id=="1472135114" or id=="2028574353")) then return end
 				if visited and (visited[key] or not PM.allowed(from,rows[key],rank,ranks[old] or math.huge)) then return end
@@ -45218,7 +45219,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if key~=best.key and rank<=best.rank then scanOthers=true break end
 				end
 			end
-			if scanOthers then
+			if scanOthers and not linkOnly then
 				for token in pairs(tracked.tokens) do consider(token) end
 			end
 			if visited then
@@ -45231,16 +45232,17 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return best
 		end
 
-		function PM.redirect(opts,nextScan,lastLink,moving,visited)
+		function PM.redirect(opts,nextScan,lastLink,moving,visited,linkOnly)
 			if not PM.active(opts) then
 				if moving and tracked.tokenlink[moving] then return nil,nextScan end
 				return nearestLink(opts),nextScan
 			end
 			-- A newly tracked Link wakes the scan immediately, even during short walks.
 			local link=next(tracked.tokenlink)
+			if linkOnly and not link then return nil,nextScan,nil end
 			local now=os.clock()
 			if now<nextScan and (not link or link==lastLink) then return nil,nextScan,link end
-			return PM.scan(opts,moving,visited or {}),now+0.15,link
+			return PM.scan(opts,moving,visited or {},linkOnly),now+0.15,link
 		end
 
 		function PM.cloudReady(opts)
@@ -50171,7 +50173,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 
 				local pending
-				if options then pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink) end
+				if options then
+					-- Petals are short-lived. Only an enabled Link may divert this walk.
+					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,nil,nil,trackedKey=="petals")
+				end
 				if pending then return collectToken(pending, options) end
 
 				if not ((object.Name == true or object.Parent) and (object.Name ~= true or not trackedKey or not (not hasId and not tracked[trackedKey][object] or not (not hasId or tracked[trackedKey][object.ID])))) then

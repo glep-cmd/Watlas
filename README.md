@@ -1,6 +1,6 @@
 # Watlas
 
-Stable остаётся на v0.2.5. В [Beta v0.3.1](versions/v0.3.1.lua) исправлен перехват Token Link в Priority Manager.
+Stable остаётся на v0.2.5. В [Beta v0.3.2](versions/v0.3.2.lua) исправлен сбор лепестков Bloom. При включённом Priority Manager движение к лепестку может прервать только Token Link с включённым перехватом.
 
 ## Priority Manager
 

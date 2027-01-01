@@ -41649,7 +41649,7 @@ do
 									return true
 								end
 							else
-								local petalEntry = { Name = true, ZoneName = effectData.ZoneName, Position = effectData.GoalPos }
+								local petalEntry = { Name = true, ZoneName = effectData.ZoneName, Position = effectData.GoalPos, Expires = os.clock()+effectData.Duration }
 								threadCount += 1
 								tracked.petals[petalEntry] = true
 
@@ -44984,10 +44984,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		}
 
 		local retryAfter = setmetatable({}, { __mode = "k" })
+		local function fadingLink(token)
+			return token.Name ~= true and (not token.Parent or token.Transparency >= 0.8)
+		end
+
 		local function nearestLink(opts)
 			local best, distance
 			for token in pairs(tracked.tokenlink) do
-				if retryAfter[token] and os.clock() < retryAfter[token] then continue end
+				if fadingLink(token) or (retryAfter[token] and os.clock() < retryAfter[token]) then continue end
 				local pos = token.Position
 				if opts.checkheight and math.abs(pos.Y - getRootPart().Position.Y) >= 6 then continue end
 				local field = getFieldAt(pos)
@@ -45138,10 +45142,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return rows[key] and key or "Other Tokens",id
 		end
 
-		function PM.anchor(opts)
+		function PM.compact(opts)
 			local farm = cfg.autofarm
-			if not currentField or not position or not PM.active(opts) or farm.farmposenabled or farm.farmmarks
-				or opts.ignorefield or opts.skipoverlap or opts.range or opts.origin or opts.petals then return end
+			return currentField and position and PM.active(opts) and not (farm.farmposenabled or farm.farmmarks
+				or opts.ignorefield or opts.skipoverlap or opts.range or opts.origin or opts.petals)
+		end
+
+		function PM.anchor(opts)
+			if not PM.compact(opts) then return end
+			local farm = cfg.autofarm
 			local now = os.clock()
 			if PM.field == currentField and PM.overlap == farm.farmballoons2 and now < PM.refresh then
 				return PM.center
@@ -45177,6 +45186,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local farm=cfg.autofarm
 			local ranks,rows=PM.ranks(farm.prioritymanager)
 			local center=PM.anchor(opts)
+			local localOnly=PM.compact(opts) and not farm.farmballoons2
+			-- After a Link or a Bloom, allow nearby pickups even if the group is far away.
+			if localOnly and center and distanceTo(center,true)>24 then center=nil end
 			local old=moving and PM.key(moving,rows)
 			local from=rows[old]
 			if from and from.rule=="never" then return end
@@ -45200,11 +45212,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local urgent=key=="Token Link" or ((key=="Haste" or key=="Blue Boost") and not (rows[key].keep and PM.maintained(rows[key])))
 				local bypassBalloon=urgent and farm.farmballoons2 and questTasks.itemtype~="marks"
 				if not opts.skipoverlap and not bypassBalloon and (farm.farmmarks or farm.farmballoons2) and not questTasks:check(pos) then return end
-				if not urgent and not PM.near(center,pos) then return end
 				local d=distanceTo(pos,true)
+				if not urgent and (not PM.near(center,pos) or (localOnly and d>24)) then return end
 				if not best or rank<best.rank or d<best.d then best={v=token,d=d,rank=rank,key=key} end
 			end
-			for token in pairs(tracked.tokenlink) do consider(token) end
+			for token in pairs(tracked.tokenlink) do
+				if not fadingLink(token) then consider(token) end
+			end
 			-- Skip the ordinary token pass when nothing can tie or beat Link.
 			local scanOthers=true
 			if best and best.key=="Token Link" then
@@ -45281,8 +45295,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		function PM.nextPetal(opts)
-			local best, nearest = nil, math.huge
-			for part in pairs(tracked.petals) do
+			local candidates, now = {}, os.clock()
+			for part, born in pairs(tracked.petals) do
 				if touchedMarks[part] or (part.Name ~= true and not part.Parent) then continue end
 				local pos = part.Position
 				if part.Name ~= true or part.ZoneName ~= currentFieldName then
@@ -45293,12 +45307,48 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						continue
 					end
 				end
+				if opts.avoid and isPathClear(pos,opts.avoid) then continue end
 				local distance = distanceTo(pos,true)
-				if distance < nearest and not (opts.avoid and isPathClear(pos,opts.avoid)) then
-					best, nearest = part, distance
+				local age = type(born) == "number" and now-born or nil
+				if distance < 6 and (not age or age >= 0.15) then return part end
+				-- Visible flights lasted about two seconds in Pine. Use this estimate
+				-- only to rank routes, never to discard a live instance.
+				local left = age and 2-age or math.huge
+				if part.Name == true and part.Expires then left = part.Expires-now end
+				table.insert(candidates,{part=part, x=pos.X, z=pos.Z, d=distance, left=left})
+			end
+			if #candidates < 2 then return candidates[1] and candidates[1].part end
+
+			table.sort(candidates,function(a,b) return a.d < b.d end)
+			local speed = math.max(1,getHumanoid().WalkSpeed)
+			local root = getRootPart().Position
+			local best, count, cost = candidates[1], 0, math.huge
+			-- Bound the search to four stops among eight nearby petals. Replan
+			-- at every pass using fresh positions, including new arrivals.
+			local limit = math.min(8,#candidates)
+			local function visit(x,z,time,depth,first,total)
+				for i=1,limit do
+					local p = candidates[i]
+					if p.used then continue end
+					local dx,dz = p.x-x,p.z-z
+					local length = math.sqrt(dx*dx+dz*dz)
+					local travel = math.max(0,length-5)
+					local arrival = time+travel/speed
+					if arrival > p.left then continue end
+					local score = total+arrival
+					if depth > count or (depth == count and score < cost) then
+						best,count,cost = first or p,depth,score
+					end
+					if depth < 4 and depth < limit then
+						p.used = true
+						local fraction = travel/math.max(length,0.001)
+						visit(x+dx*fraction,z+dz*fraction,arrival,depth+1,first or p,score)
+						p.used = nil
+					end
 				end
 			end
-			return best
+			visit(root.X,root.Z,0,1,nil,0)
+			return best.part
 		end
 
 		pickTarget = function(opts)
@@ -50047,23 +50097,38 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
+		function PM.cancelWalk(goal)
+			local humanoid = getHumanoid()
+			if goal and humanoid.WalkToPoint == goal and distanceTo(goal,true)>3 then
+				humanoid:MoveTo(getRootPart().Position)
+			end
+		end
+
 		local function collectToken(token, options)
 			local visited, nextScan, lastLink = {}, os.clock()+0.15, nil
 			while true do
 				local pending
 				local link = tracked.tokenlink[token]
-				getHumanoid():MoveTo(token.Position)
+				local goal = token.Position
+				getHumanoid():MoveTo(goal)
 				local now = os.clock()
 				local bestDistance = distanceTo(token.Position, true)
 				local deadline = now + 1 + bestDistance / math.max(1,getHumanoid().WalkSpeed)
 				local progressed, retried = now, false
 
 				while true do
-					if not RunService.Heartbeat:Wait() or not ((token.Name == true or token.Parent) and not (distanceTo(token.Position) > 200)) then
-						return
+					if not RunService.Heartbeat:Wait() then return end
+					if (token.Name ~= true and not token.Parent) or distanceTo(token.Position)>200
+						or (link and (not tracked.tokenlink[token] or fadingLink(token)))
+						or (not link and PM.active(options) and not tracked.tokens[token]) then
+						PM.cancelWalk(goal)
+						return true
 					end
-					if link and not tracked.tokenlink[token] then return true end
-					if not link and PM.active(options) and not tracked.tokens[token] then return end
+					if link and distanceTo(token.Position,true) < 2 then
+						-- Retire only this instance. Replication can leave it visible for over a second.
+						tracked.tokenlink[token] = nil
+						return true
+					end
 					pending,nextScan,lastLink = PM.redirect(options,nextScan,lastLink,token,visited)
 					if pending then break end
 					local remaining = distanceTo(token.Position,true)
@@ -50078,19 +50143,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							return true
 						elseif not retried and t-progressed>0.45 then
 							retried=true
-							getHumanoid():MoveTo(token.Position)
+							goal=token.Position
+							getHumanoid():MoveTo(goal)
 						end
 					end
 					if link then
-						if remaining < 2 then
-							-- Hidden tokens only have a lifetime. Visible ones can confirm removal.
-							if token.Name == true then
-								tracked.tokenlink[token] = nil
-							else
-								retryAfter[token] = os.clock() + 0.4
-							end
-							return true
-						end
 						if os.clock() > deadline or os.clock() - now > 4 then
 							retryAfter[token] = os.clock() + 0.5
 							return true
@@ -50114,7 +50171,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		function PM.sweepPetals(part, opts)
 			local nextScan, lastLink = os.clock()+0.15, nil
 			while part do
-				local started, goal = os.clock(), nil
+				local started, goal, destination = os.clock(), nil, nil
 				while tracked.petals[part] and (part.Name == true or part.Parent) do
 					local pos = part.Position
 					local born = tracked.petals[part]
@@ -50124,15 +50181,18 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if os.clock()-started > 3 then return true end
 					if not goal or (pos.X-goal.X)^2 + (pos.Z-goal.Z)^2 >= 1 then
 						goal = pos
-						getHumanoid():MoveTo(Vector3.new(pos.X,getRootPart().Position.Y,pos.Z))
+						destination = Vector3.new(pos.X,getRootPart().Position.Y,pos.Z)
+						getHumanoid():MoveTo(destination)
 					end
 					if not RunService.Heartbeat:Wait() then return end
 					local pending
 					pending,nextScan,lastLink = PM.redirect(opts,nextScan,lastLink,nil,nil,true)
 					if pending then return collectToken(pending,opts) end
 				end
+				local vanished = not tracked.petals[part] or (part.Name ~= true and not part.Parent)
 				tracked.petals[part] = nil
 				part = PM.nextPetal(opts)
+				if vanished and not part and destination then PM.cancelWalk(destination) end
 			end
 			return true
 		end
@@ -50737,7 +50797,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local targetKind, targetObject = pickTarget(options)
 			if targetKind=="Cloud" or targetKind=="Puppy Ball" or targetKind=="Duped" or targetKind=="Shower"
 				or targetKind=="Coconut" or targetKind=="Combo Coconut" or targetKind=="Duped Bear" or targetKind=="Duped Smiley" then
-				if not PM.near(PM.anchor(options),targetObject.Position) then
+				if not PM.near(PM.anchor(options),targetObject.Position)
+					or (PM.compact(options) and not cfg.autofarm.farmballoons2 and distanceTo(targetObject.Position,true)>24) then
 					local first,last=PM.choose(options)
 					if first or last then return collectToken((first or last).v,options) end
 					return
@@ -50833,8 +50894,18 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			if not collectTarget(options) and not options.ignoreflower and (not nextMoveTime or nextMoveTime < os.clock()) then
 				local center = PM.anchor(options)
 				local target
+				local localOnly = PM.compact(options) and not cfg.autofarm.farmballoons2
+				if localOnly and (not center or distanceTo(center,true)>18) then
+					-- Never cross the field just to reach an empty idle point.
+					nextMoveTime = os.clock()+0.2
+					return
+				end
 				if center then
 					target = center + Vector3.new(math.random(-6,6),0,math.random(-6,6))
+					if localOnly and distanceTo(target,true)>12 then
+						nextMoveTime = os.clock()+0.2
+						return
+					end
 					if getFieldAt(target) ~= currentField or (options.avoid and isPathClear(target,options.avoid)) then target=nil end
 				else
 					target = randomFieldPosition(options)

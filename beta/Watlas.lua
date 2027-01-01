@@ -6939,6 +6939,7 @@ do
 			local best = distanceTo(waypoint.Position, true)
 			local elapsed, idle = 0, 0
 			local wasAirborne, retried = false, false
+			local resumed = false
 			human:MoveTo(waypoint.Position)
 			while not reached(distanceTo(waypoint.Position, true)) do
 				local dt = RunService.Heartbeat:Wait()
@@ -6949,7 +6950,17 @@ do
 				-- Keep the overall timeout running in flight. Measure stalls from touchdown.
 				if airborne() then
 					wasAirborne, idle = true, 0
+					-- A high arc can lose horizontal motion just outside the arrival radius.
+					if jump and not resumed and remaining > 4 and not belowTarget()
+						and human.WalkToPoint == waypoint.Position and human.MoveDirection.Magnitude < 0.01 then
+						local velocity = root.AssemblyLinearVelocity
+						if velocity.X * velocity.X + velocity.Z * velocity.Z < 1 then
+							resumed = true
+							human:MoveTo(waypoint.Position)
+						end
+					end
 				elseif wasAirborne then
+					resumed = false
 					wasAirborne, best, idle = false, remaining, 0
 				elseif remaining <= best - 0.25 then
 					best, idle = remaining, 0

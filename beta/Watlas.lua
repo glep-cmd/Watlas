@@ -5646,7 +5646,7 @@ do
 			tracked.triangulate[n] = true
 		elseif (L == "Gust" or L == "TornadoInstance") and cfg.combat.killwindy then
 			tracked.avoid[n] = 22
-		elseif L == "PetalPart" and (cfg.autofarm.farmpetals or cfg.autoquest.blooms) then
+		elseif L == "PetalPart" and (cfg.autofarm.farmpetals or cfg.autofarm.farmblooms or cfg.autoquest.blooms) then
 			tracked.petals[n] = true
 		end
 	end))
@@ -44789,6 +44789,33 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			farm.field = currentFieldName
 		end
 
+		-- Both overlap mode and ordinary farming use the same horizontal balloon groups.
+		function questTasks.group(models)
+			local bodies = {}
+			for model in pairs(models) do
+				local owner = model:FindFirstChild("PlayerName")
+				local body = model:FindFirstChild("BalloonBody")
+				if owner and owner.Value == localPlayer.Name and body and getFieldAt(body.Position) == currentField then
+					table.insert(bodies, body)
+				end
+			end
+			local best, nearest = {}, math.huge
+			for _, center in ipairs(bodies) do
+				local group, distance = {}, math.huge
+				for _, body in ipairs(bodies) do
+					local delta = center.Position - body.Position
+					if delta.X^2 + delta.Z^2 < 100 then
+						table.insert(group, body)
+						distance = math.min(distance, distanceTo(body.Position, true))
+					end
+				end
+				if #group > #best or (#group == #best and distance < nearest) then
+					best, nearest = group, distance
+				end
+			end
+			return best
+		end
+
 		questTasks.check = function(quest, queryPosition)
 			if not quest.items then
 				return true
@@ -44818,78 +44845,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						local items = {}
 
 						if cfg.autofarm.farmballoons2 then
-							for k in pairs(tracked.balloons) do
-								local BalloonBody = k:FindFirstChild("BalloonBody")
-								local PlayerName = k:FindFirstChild("PlayerName")
-
-								if BalloonBody then
-									if PlayerName then
-										if PlayerName.Value == localPlayer.Name then
-											if getFieldAt(BalloonBody.Position) == currentField then
-												local group = {}
-
-												for k2 in pairs(tracked.balloons) do
-													local BalloonBody2 = k2:FindFirstChild("BalloonBody")
-													local PlayerName2 = k2:FindFirstChild("PlayerName")
-
-													if not (not BalloonBody2 or not PlayerName2 or PlayerName2.Value ~= localPlayer.Name or getFieldAt(BalloonBody2.Position) ~= currentField) then
-														if (BalloonBody.Position - BalloonBody2.Position).magnitude < 10 then
-															table.insert(group, BalloonBody2)
-														end
-													end
-												end
-
-												if not (#items < #group) then
-													if #group == #items then
-														local nearestNew = nil
-														local nearestOverlap = nil
-
-														for _, candidate in ipairs(group) do
-															local BalloonBody2 = candidate:FindFirstChild("BalloonBody")
-															local PlayerName2 = candidate:FindFirstChild("PlayerName")
-
-															if not (not BalloonBody2 or not PlayerName2 or PlayerName2.Value ~= localPlayer.Name) then
-																local distance = distanceTo(BalloonBody2.Position, true)
-
-																if not nearestNew or distance < nearestNew.d then
-																	nearestNew = { d = distance, v = BalloonBody2 }
-																end
-															end
-														end
-
-														for _, item in ipairs(items) do
-															local BalloonBody2 = item:FindFirstChild("BalloonBody")
-															local PlayerName2 = item:FindFirstChild("PlayerName")
-
-															if not (not BalloonBody2 or not PlayerName2 or PlayerName2.Value ~= localPlayer.Name) then
-																local distance = distanceTo(BalloonBody2.Position, true)
-
-																if nearestOverlap then
-																	if not (distance < nearestOverlap.d) then
-																		continue
-																	end
-																end
-
-																nearestOverlap = { d = distance, v = BalloonBody2 }
-															end
-														end
-
-														if nearestNew then
-															if nearestOverlap then
-																if nearestNew.d < nearestOverlap.d then
-																	items = group
-																end
-															end
-														end
-													end
-												else
-													items = group
-												end
-											end
-										end
-									end
-								end
-							end
+							items = questTasks.group(tracked.balloons)
 						end
 
 						if #items > 0 then
@@ -45182,9 +45138,45 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return rows[key] and key or "Other Tokens",id
 		end
 
+		function PM.anchor(opts)
+			local farm = cfg.autofarm
+			if not currentField or not position or not PM.active(opts) or farm.farmposenabled or farm.farmmarks
+				or opts.ignorefield or opts.skipoverlap or opts.range or opts.origin or opts.petals then return end
+			local now = os.clock()
+			if PM.field == currentField and PM.overlap == farm.farmballoons2 and now < PM.refresh then
+				return PM.center
+			end
+			PM.field, PM.overlap, PM.refresh = currentField, farm.farmballoons2, now + 1
+			local group = farm.farmballoons2 and questTasks.itemtype == "balloons" and questTasks.items
+			if not group then
+				-- The balloon watcher may be disconnected when overlap is off.
+				local folder = workspace.Balloons:FindFirstChild("FieldBalloons")
+				local models = {}
+				if folder then
+					for _, model in ipairs(folder:GetChildren()) do models[model] = true end
+				end
+				group = questTasks.group(models)
+			end
+			PM.center = nil
+			if #group > 0 then
+				local x,z = 0,0
+				for _,body in ipairs(group) do
+					x += body.Position.X
+					z += body.Position.Z
+				end
+				PM.center = Vector3.new(x/#group,position.Y,z/#group)
+			end
+			return PM.center
+		end
+
+		function PM.near(center,pos)
+			return not center or (center.X-pos.X)^2 + (center.Z-pos.Z)^2 <= 24^2
+		end
+
 		function PM.scan(opts,moving,visited,linkOnly)
 			local farm=cfg.autofarm
 			local ranks,rows=PM.ranks(farm.prioritymanager)
+			local center=PM.anchor(opts)
 			local old=moving and PM.key(moving,rows)
 			local from=rows[old]
 			if from and from.rule=="never" then return end
@@ -45204,9 +45196,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if (opts.ignorefield and field) or (not opts.ignorefield and field~=currentField) then return end
 				if opts.avoid and isPathClear(pos,opts.avoid) then return end
 				if distanceTo(pos)>200 then return end
-				-- Link collects the field remotely. Balloon overlap is only a preference for it.
-				local bypassBalloon=key=="Token Link" and farm.farmballoons2 and questTasks.itemtype~="marks"
+				-- Only needed stacks and Link may take us away from the group.
+				local urgent=key=="Token Link" or ((key=="Haste" or key=="Blue Boost") and not (rows[key].keep and PM.maintained(rows[key])))
+				local bypassBalloon=urgent and farm.farmballoons2 and questTasks.itemtype~="marks"
 				if not opts.skipoverlap and not bypassBalloon and (farm.farmmarks or farm.farmballoons2) and not questTasks:check(pos) then return end
+				if not urgent and not PM.near(center,pos) then return end
 				local d=distanceTo(pos,true)
 				if not best or rank<best.rank or d<best.d then best={v=token,d=d,rank=rank,key=key} end
 			end
@@ -50153,9 +50147,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		collectObject = function(object, trackedKey, reachDistance, longTimeout, keepMoving, cloudMode, hasId, options)
-				if (reachDistance or 5) < distanceTo(object.Position, true) then
-					getHumanoid():MoveTo(object.Position)
-				end
+			local petal = trackedKey == "petals"
+			local goal = object.Position
+			local function ground(pos)
+				return Vector3.new(pos.X,getRootPart().Position.Y,pos.Z)
+			end
+			if distanceTo(goal, true) >= (reachDistance or 5) then
+				getHumanoid():MoveTo(petal and ground(goal) or goal)
+			end
 
 			local now = os.clock()
 			local nextScan, lastLink = now+0.15, nil
@@ -50198,6 +50197,23 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					elseif longTimeout and trackedKey and not tracked[trackedKey][object] then
 						-- A falling coconut can change into a combo target while still parented.
 						return true
+					end
+				end
+
+				if petal then
+					local pos = object.Position
+					local elapsed = os.clock()-now
+					-- The part spawns at the stem before flying out. Track its XZ until landing.
+					if (pos.X-goal.X)^2 + (pos.Z-goal.Z)^2 >= 1 then
+						goal = pos
+						getHumanoid():MoveTo(ground(pos))
+					end
+					if elapsed > 3 then
+						-- Leave a live petal eligible for another attempt.
+						return true
+					end
+					if object.Name ~= true and (elapsed < 0.18 or pos.Y > getRootPart().Position.Y+1) then
+						continue
 					end
 				end
 
@@ -50750,6 +50766,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if options.avoid then options.avoid=table.clone(options.avoid) end
 			end
 			local targetKind, targetObject = pickTarget(options)
+			if targetKind=="Cloud" or targetKind=="Puppy Ball" or targetKind=="Duped" or targetKind=="Shower"
+				or targetKind=="Coconut" or targetKind=="Combo Coconut" or targetKind=="Duped Bear" or targetKind=="Duped Smiley" then
+				if not PM.near(PM.anchor(options),targetObject.Position) then
+					local first,last=PM.choose(options)
+					if first or last then return collectToken((first or last).v,options) end
+					return
+				end
+			end
 			if targetKind == "Token" then
 				return collectToken(targetObject, options)
 			end
@@ -50807,7 +50831,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			if targetKind == "Petal" then
-				return collectObject(targetObject, "petals", 6, nil, nil, nil, nil, options)
+				return collectObject(targetObject, "petals", 2, nil, nil, nil, nil, options)
 			end
 
 			if targetKind == "Cloud" then
@@ -50838,7 +50862,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 		farmStep = function(options)
 			if not collectTarget(options) and not options.ignoreflower and (not nextMoveTime or nextMoveTime < os.clock()) then
-				local target = randomFieldPosition(options)
+				local center = PM.anchor(options)
+				local target
+				if center then
+					target = center + Vector3.new(math.random(-6,6),0,math.random(-6,6))
+					if getFieldAt(target) ~= currentField or (options.avoid and isPathClear(target,options.avoid)) then target=nil end
+				else
+					target = randomFieldPosition(options)
+				end
 
 				if not target or not options.loot and not options.skipoverlap and not (not cfg.autofarm.farmballoons2 and not cfg.autofarm.farmmarks or questTasks:check(target)) then
 					nextMoveTime = os.clock() + 0.2

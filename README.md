@@ -1,6 +1,6 @@
 # Watlas
 
-Stable остаётся на v0.2.5. В [Beta v0.3.2](versions/v0.3.2.lua) исправлен сбор лепестков Bloom. При включённом Priority Manager движение к лепестку может прервать только Token Link с включённым перехватом.
+Stable остаётся на v0.2.5. В [Beta v0.3.3](versions/v0.3.3.lua) Priority Manager собирает токены ближе к своим шарам. При сборе Bloom персонаж следует за летящим лепестком.
 
 ## Priority Manager
 
